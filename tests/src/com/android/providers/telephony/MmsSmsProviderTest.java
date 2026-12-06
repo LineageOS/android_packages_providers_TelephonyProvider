@@ -68,6 +68,12 @@ import org.mockito.junit.MockitoRule;
 
 import java.util.ArrayList;
 import java.util.List;
+import static org.junit.Assert.assertTrue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 @RunWith(JUnit4.class)
 public class MmsSmsProviderTest {
@@ -131,8 +137,8 @@ public class MmsSmsProviderTest {
         when(subscriptionInfo1.getSimSlotIndex()).thenReturn(0);
         subscriptionInfoList.add(subscriptionInfo1);
 
-        doReturn(subscriptionInfoList).when(mSubscriptionManager)
-                .getSubscriptionInfoListAssociatedWithUser(any(UserHandle.class));
+        when(mSubscriptionManager.getSubscriptionInfoListAssociatedWithUser(any(UserHandle.class)))
+                .thenAnswer(invocation -> new ArrayList<>(subscriptionInfoList));
         doReturn(true).when(mSubscriptionManager).isSubscriptionAssociatedWithUser(anyInt(),
                 any(UserHandle.class));
         // --- End: Added SubscriptionManager mocks ---
@@ -231,109 +237,69 @@ public class MmsSmsProviderTest {
         }
     }
 
-    @Test
-    @EnableFlags(Flags.FLAG_REDACT_OTP_SMS)
-    @DisableFlags(Flags.FLAG_SECURE_ACCESS_TO_RESTRICTED_RCS_MESSAGES)
-    public void testQuery_searchSuggest_withOtpFilter_returnsEmptyCursor() {
-        // Prepare a provider that returns false for canReadOtpSms
-        MmsSmsProvider providerWithOtpFilter = new MmsSmsProvider() {
-            @Override
-            protected String getOtpFilter(int callerUid, String callingPackage,
-                    UserHandle callerUserHandle) {
-                return "1=1";
-            }
-        };
-        ProviderInfo mmsSmsProviderInfo = new ProviderInfo();
-        mmsSmsProviderInfo.authority = "mms-sms";
-        providerWithOtpFilter.attachInfo(mContext, mmsSmsProviderInfo);
 
-        // searchSuggest URI
-        Uri testUri = Uri.parse("content://mms-sms/searchSuggest")
+
+    @Test
+    public void testGetThreadId() {
+        Uri uri = Uri.parse("content://mms-sms/threadID")
                 .buildUpon()
-                .appendQueryParameter("pattern", "test")
+                .appendQueryParameter("recipient", "12345")
+                .build();
+        Cursor cursor = mMmsSmsProvider.query(uri, null, null, null, null);
+        assertNotNull(cursor);
+        try {
+            assertEquals(1, cursor.getCount());
+            if (cursor.moveToFirst()) {
+                long threadId = cursor.getLong(0);
+                assertTrue(threadId > 0L);
+            }
+        } finally {
+            cursor.close();
+        }
+    }
+
+    @Test
+    public void testGetThreadIdConcurrently() throws Exception {
+        int threadCount = 10;
+        int iterations = 100;
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        CountDownLatch latch = new CountDownLatch(1);
+        List<Future<Long>> futures = new ArrayList<>();
+
+        String address = "123456";
+        Uri uri = Uri.parse("content://mms-sms/threadID")
+                .buildUpon()
+                .appendQueryParameter("recipient", address)
                 .build();
 
-        // Query the provider
-        Cursor cursor = providerWithOtpFilter.query(testUri, null, null, null, null);
-
-        assertNotNull("Cursor should not be null", cursor);
-        assertEquals("Cursor should be empty when otpFilter is active", 0, cursor.getCount());
-    }
-
-    @Test
-    public void testQuery_withNullProjection_doesNotThrowNPE() {
-        Cursor cursor = null;
-        try {
-            Uri testUri = Uri.parse("content://mms-sms/complete-conversations");
-            String[] projection = null;
-            // This should default to UNION_COLUMNS and not throw an NPE
-            cursor = mMmsSmsProvider.query(testUri, projection, null, null, null);
-        } finally {
-            if (cursor != null) {
-                cursor.close();
-            }
-        }
-    }
-
-    @Test
-    @DisableFlags(Flags.FLAG_SECURE_ACCESS_TO_RESTRICTED_RCS_MESSAGES)
-    public void testQuery_subIdEmpty_returnsEmptyCursor() {
-        // Setup mock to return empty subscriptions
-        doReturn(new ArrayList<SubscriptionInfo>()).when(mSubscriptionManager)
-                .getSubscriptionInfoListAssociatedWithUser(any(UserHandle.class));
-
-        String[] urisToTest = {
-                "content://mms-sms/conversations?simple=true",
-                "content://mms-sms/conversations/1/recipients",
-                "content://mms-sms/conversations/1/subject",
-                "content://mms-sms/search?pattern=test",
-                "content://mms-sms/searchSuggest?pattern=test"
-        };
-
-        for (String uriString : urisToTest) {
-            Uri testUri = Uri.parse(uriString);
-            Cursor cursor = null;
-            try {
-                cursor = mMmsSmsProvider.query(testUri, null, null, null, null);
-                assertNotNull("Cursor should not be null for URI: " + uriString, cursor);
-                assertEquals("Cursor should be empty for URI: " + uriString + " when no subIds", 0,
-                        cursor.getCount());
-            } finally {
-                if (cursor != null) {
-                    cursor.close();
+        for (int i = 0; i < threadCount; i++) {
+            futures.add(executor.submit(() -> {
+                latch.await();
+                long threadId = -1;
+                for (int j = 0; j < iterations; j++) {
+                    Cursor cursor = mMmsSmsProvider.query(uri, null, null, null, null);
+                    if (cursor != null) {
+                        try {
+                            if (cursor.moveToFirst()) {
+                                threadId = cursor.getLong(0);
+                            }
+                        } finally {
+                            cursor.close();
+                        }
+                    }
                 }
-            }
+                return threadId;
+            }));
         }
-    }
 
-    @Test
-    @DisableFlags(Flags.FLAG_SECURE_ACCESS_TO_RESTRICTED_RCS_MESSAGES)
-    public void testQuery_subIdValid_doesNotReturnEmptyCursor() {
-        // Mocks for sub_id are already setup in setUp()
+        latch.countDown(); // Start all threads at once
+        executor.shutdown();
+        executor.awaitTermination(10, TimeUnit.SECONDS);
 
-        String[] urisToTest = {
-                "content://mms-sms/conversations?simple=true",
-                "content://mms-sms/conversations/1/recipients",
-                "content://mms-sms/conversations/1/subject",
-                "content://mms-sms/search?pattern=test",
-                "content://mms-sms/searchSuggest?pattern=test"
-        };
-
-        for (String uriString : urisToTest) {
-            Uri testUri = Uri.parse(uriString);
-            Cursor cursor = null;
-            try {
-                cursor = mMmsSmsProvider.query(testUri, null, null, null, null);
-                assertNotNull("Cursor should not be null for URI: " + uriString, cursor);
-                // We just verify it does not crash and returns a cursor.
-                // The actual count might be 0 if the preset data does not match the specific URI
-                // (like search), but we are primarily testing that it doesn't short-circuit to
-                // an empty cursor due to sub_id checks.
-            } finally {
-                if (cursor != null) {
-                    cursor.close();
-                }
-            }
+        long expectedThreadId = futures.get(0).get();
+        assertTrue(expectedThreadId > 0L);
+        for (Future<Long> future : futures) {
+            assertEquals(expectedThreadId, (long) future.get());
         }
     }
 

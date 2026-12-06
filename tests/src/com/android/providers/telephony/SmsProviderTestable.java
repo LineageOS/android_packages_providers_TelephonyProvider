@@ -22,6 +22,9 @@ import android.database.sqlite.SQLiteOpenHelper;
 import android.net.Uri;
 import android.util.Log;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
 /**
  * A subclass of SmsProvider used for testing on an in-memory database
  */
@@ -31,6 +34,27 @@ public class SmsProviderTestable extends SmsProvider {
     protected int mUpdateCallCount;
 
     protected int mLockedExceptionCountToSimulate;
+
+    protected boolean mIsCallerSystemOrPhone = true;
+
+    public CountDownLatch mScheduleOtpCheckLatch;
+
+    @Override
+    protected void scheduleOtpCheck(Uri uri, String text) {
+        CountDownLatch latch = mScheduleOtpCheckLatch;
+        if (latch != null) {
+            new Thread(() -> {
+                try {
+                    latch.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                super.scheduleOtpCheck(uri, text);
+            }).start();
+        } else {
+            super.scheduleOtpCheck(uri, text);
+        }
+    }
 
     @Override
     public boolean onCreate() {
@@ -73,6 +97,11 @@ public class SmsProviderTestable extends SmsProvider {
         return super.update(uri, values, selection, selectionArgs);
     }
 
+    @Override
+    protected boolean isCallerSystemOrPhone(int uid) {
+        return mIsCallerSystemOrPhone;
+    }
+
     /**
      * An in memory DB for SmsProviderTestable to use
      */
@@ -94,6 +123,8 @@ public class SmsProviderTestable extends SmsProvider {
             db.execSQL(MmsSmsDatabaseHelper.CREATE_SMS_TABLE_STRING);
             db.execSQL(MmsSmsDatabaseHelper.CREATE_RAW_TABLE_STRING);
             db.execSQL(MmsSmsDatabaseHelper.CREATE_ATTACHMENTS_TABLE_STRING);
+            db.execSQL("CREATE VIEW " + SmsProvider.VIEW_SMS_RESTRICTED + " AS SELECT * FROM sms"
+                    + " WHERE type=1 OR type=2;");
         }
 
         @Override

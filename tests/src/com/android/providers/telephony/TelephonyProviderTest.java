@@ -47,11 +47,13 @@ import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.PersistableBundle;
 import android.os.Process;
 import android.platform.test.annotations.RequiresFlagsEnabled;
+import android.platform.test.flag.junit.CheckFlagsRule;
+import android.platform.test.flag.junit.DeviceFlagsValueProvider;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.provider.Telephony;
 import android.provider.Telephony.Carriers;
@@ -109,6 +111,9 @@ public class TelephonyProviderTest {
     @Rule
     public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
 
+    @Rule
+    public final CheckFlagsRule mCheckFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule();
+
     private MockContextWithProvider mContext;
     private MockContentResolver mContentResolver;
     private TelephonyProviderTestable mTelephonyProviderTestable;
@@ -116,6 +121,7 @@ public class TelephonyProviderTest {
     private Resources mockContextResources;
     @Mock
     private PackageManager mockPackageManager;
+    private HandlerThread mTestBackupThread;
 
     private int notifyChangeCount;
     private int notifyChangeRestoreCount;
@@ -151,7 +157,8 @@ public class TelephonyProviderTest {
     private static final Uri URI_DPC = Uri.parse("content://telephony/carriers/dpc");
     private static final Uri URI_TELEPHONY = Carriers.CONTENT_URI;
     private static final Uri URI_FILTERED = Uri.parse("content://telephony/carriers/filtered");
-    private static final Uri URI_ENFORCE_MANAGED= Uri.parse("content://telephony/carriers/enforce_managed");
+    private static final Uri URI_ENFORCE_MANAGED =
+            Uri.parse("content://telephony/carriers/enforce_managed");
     private static final String ENFORCED_KEY = "enforced";
 
 
@@ -301,6 +308,7 @@ public class TelephonyProviderTest {
      */
     public class MockContextWithProvider extends MockContext {
         private final MockContentResolver mResolver;
+        private final File mFilesDir;
         private TelephonyManager mTelephonyManager = mock(TelephonyManager.class);
         private SubscriptionManager mSubscriptionManager = mock(SubscriptionManager.class);
 
@@ -310,6 +318,13 @@ public class TelephonyProviderTest {
                 "android.permission.ACCESS_TELEPHONY_SIMINFO_DB");
 
         public MockContextWithProvider(Boolean isActiveSubscription) {
+            mFilesDir =
+                    new File(
+                            InstrumentationRegistry.getTargetContext().getFilesDir(),
+                            "telephony_provider_test_" + System.nanoTime());
+            if (!mFilesDir.exists()) {
+                mFilesDir.mkdirs();
+            }
             mResolver = new MockContentResolver() {
                 @Override
                 public void notifyChange(Uri uri, ContentObserver observer, boolean syncToNetwork,
@@ -391,16 +406,16 @@ public class TelephonyProviderTest {
 
         @Override
         public void enforceCallingOrSelfPermission(String permission, String message) {
-            if (permission == android.Manifest.permission.READ_PRIVILEGED_PHONE_STATE
-                    || permission == android.Manifest.permission.MODIFY_PHONE_STATE) {
+            if (Manifest.permission.READ_PRIVILEGED_PHONE_STATE.equals(permission)
+                    || Manifest.permission.MODIFY_PHONE_STATE.equals(permission)) {
                 return;
             }
-            throw new SecurityException("Unavailable permission requested");
+            throw new SecurityException("Unavailable permission requested: " + permission);
         }
 
         @Override
         public File getFilesDir() {
-            return Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            return mFilesDir;
         }
 
         @Override
@@ -438,10 +453,22 @@ public class TelephonyProviderTest {
         
         mTelephonyProviderTestable.onCreate();
 
+        if (Flags.writeSimAsync()) {
+            if (mTestBackupThread != null) {
+                mTestBackupThread.quitSafely();
+            }
+            mTestBackupThread = new HandlerThread("TestBackupThread");
+            mTestBackupThread.start();
+            mTelephonyProviderTestable.setBackupHandler(new Handler(mTestBackupThread.getLooper()));
+        }
     }
 
     @After
     public void tearDown() throws Exception {
+        if (mTelephonyProviderTestable != null) {
+            mTelephonyProviderTestable.waitForBackup();
+        }
+
         // Use reflection to check if mDbHelper is initialized in TelephonyProviderTestable
         Field dbHelperField = TelephonyProviderTestable.class.getDeclaredField("mDbHelper");
         dbHelperField.setAccessible(true);
@@ -449,14 +476,27 @@ public class TelephonyProviderTest {
             mTelephonyProviderTestable.closeDatabase();
         }
 
-        // Remove the internal file created by SIM-specific settings restore
+        // Remove the internal file directory created by SIM-specific settings restore
         if (mContext != null) {
-            File file = new File(mContext.getFilesDir(),
-                    mTelephonyProviderTestable.BACKED_UP_SIM_SPECIFIC_SETTINGS_FILE);
-            if (file.exists()) {
-                file.delete();
+            deleteDirectory(mContext.getFilesDir());
+        }
+
+        if (mTestBackupThread != null) {
+            mTestBackupThread.quitSafely();
+            mTestBackupThread = null;
+        }
+    }
+
+    private void deleteDirectory(File dir) {
+        if (dir.isDirectory()) {
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File file : files) {
+                    deleteDirectory(file);
+                }
             }
         }
+        dir.delete();
     }
 
     /**
@@ -967,6 +1007,7 @@ public class TelephonyProviderTest {
                 SubscriptionManager.SIM_INFO_BACKUP_AND_RESTORE_CONTENT_URI,
                 SubscriptionManager.RESTORE_SIM_SPECIFIC_SETTINGS_METHOD_NAME,
                 MATCHING_ICCID, null);
+        mTelephonyProviderTestable.waitForBackup();
 
         Cursor cursor = mContentResolver.query(SubscriptionManager.CONTENT_URI,
                 null, null, null, null);
@@ -1048,6 +1089,7 @@ public class TelephonyProviderTest {
                 SubscriptionManager.SIM_INFO_BACKUP_AND_RESTORE_CONTENT_URI,
                 SubscriptionManager.RESTORE_SIM_SPECIFIC_SETTINGS_METHOD_NAME,
                 MATCHING_ICCID, null);
+        mTelephonyProviderTestable.waitForBackup();
 
         Cursor cursor = mContentResolver.query(SubscriptionManager.CONTENT_URI,
                 null, null, null, null);
@@ -1091,6 +1133,7 @@ public class TelephonyProviderTest {
                 SubscriptionManager.SIM_INFO_BACKUP_AND_RESTORE_CONTENT_URI,
                 SubscriptionManager.RESTORE_SIM_SPECIFIC_SETTINGS_METHOD_NAME,
                 MATCHING_ICCID, null);
+        mTelephonyProviderTestable.waitForBackup();
 
         Cursor cursor = mContentResolver.query(SubscriptionManager.CONTENT_URI,
                 null, null, null, null);
@@ -1137,6 +1180,7 @@ public class TelephonyProviderTest {
                 SubscriptionManager.SIM_INFO_BACKUP_AND_RESTORE_CONTENT_URI,
                 SubscriptionManager.RESTORE_SIM_SPECIFIC_SETTINGS_METHOD_NAME,
                 MATCHING_ICCID, null);
+        mTelephonyProviderTestable.waitForBackup();
 
         Cursor cursor = mContentResolver.query(SubscriptionManager.CONTENT_URI,
                 null, null, null, null);
@@ -1199,6 +1243,7 @@ public class TelephonyProviderTest {
                 SubscriptionManager.SIM_INFO_BACKUP_AND_RESTORE_CONTENT_URI,
                 SubscriptionManager.RESTORE_SIM_SPECIFIC_SETTINGS_METHOD_NAME,
                 MATCHING_ICCID, null);
+        mTelephonyProviderTestable.waitForBackup();
 
         // Verify that the test content has been restored to backup content.
         Cursor cursor = mContentResolver.query(SubscriptionManager.CONTENT_URI,
@@ -1221,7 +1266,9 @@ public class TelephonyProviderTest {
     }
 
     private void assertRestoredSubIdIsRemembered() {
+        mTelephonyProviderTestable.waitForBackup();
         PersistableBundle bundle = getPersistableBundleFromInternalStorageFile();
+        assertNotNull(bundle);
         int[] previouslyRestoredSubIds =
                 bundle.getIntArray(TelephonyProvider.KEY_PREVIOUSLY_RESTORED_SUB_IDS);
         assertNotNull(previouslyRestoredSubIds);
@@ -1229,14 +1276,15 @@ public class TelephonyProviderTest {
     }
 
     private PersistableBundle getPersistableBundleFromInternalStorageFile() {
-        File file = new File(Environment.getExternalStoragePublicDirectory(
-                Environment.DIRECTORY_DOWNLOADS),
+        File file = new File(mContext.getFilesDir(),
                 TelephonyProvider.BACKED_UP_SIM_SPECIFIC_SETTINGS_FILE);
-        try (FileInputStream fis = new FileInputStream(file)) {
-            return PersistableBundle.readFromStream(fis);
-        } catch (IOException e) {
+        if (file.exists()) {
+            try (FileInputStream fis = new FileInputStream(file)) {
+                return PersistableBundle.readFromStream(fis);
+            } catch (IOException e) {
+                Log.e(TAG, "Failed to read persistable bundle from " + file.getAbsolutePath(), e);
+            }
         }
-
         return null;
     }
 
@@ -1263,6 +1311,7 @@ public class TelephonyProviderTest {
 
     private void createInternalBackupFile(byte[] data) {
         mTelephonyProviderTestable.writeSimSettingsToInternalStorage(data);
+        mTelephonyProviderTestable.waitForBackup();
     }
 
     private int getIntValueFromCursor(Cursor cursor, String columnName) {
@@ -2170,6 +2219,7 @@ public class TelephonyProviderTest {
         final String selection = SubscriptionManager.UNIQUE_KEY_SUBSCRIPTION_ID + "=?";
         final String[] selectionArgs = { "" + insertSubId };
         mContentResolver.update(SimInfo.CONTENT_URI, values, selection, selectionArgs);
+        mTelephonyProviderTestable.waitForBackup();
         assertEquals(1, notifyWfcCount);
         assertEquals(0, notifyWfcCountWithTestSubId);
 
@@ -2563,6 +2613,12 @@ public class TelephonyProviderTest {
     public void testSetupWizardOptimization() throws Exception {
         setUpMockContext(true);
 
+        try (Cursor cursor = mContentResolver.query(
+                SubscriptionManager.CONTENT_URI, null, null, null, null)) {
+            assertNotNull(cursor);
+            assertEquals(0, cursor.getCount());
+        }
+
         // We need to call restoreSimSpecificSettings which is private.
         Method restoreMethod = TelephonyProvider.class.getDeclaredMethod(
                 "restoreSimSpecificSettings", Bundle.class, String.class);
@@ -2578,6 +2634,8 @@ public class TelephonyProviderTest {
                 bos.toByteArray());
 
         restoreMethod.invoke(mTelephonyProviderTestable, suwBundle, null);
+
+        mTelephonyProviderTestable.waitForBackup();
 
         // Verify getFilesDir() was NOT called, indicating readSimSettingsLocked() was skipped.
         // This confirms the optimization to skip disk read when cachedBundle is available.
@@ -2644,6 +2702,55 @@ public class TelephonyProviderTest {
         // The restore should return false or not crash, and log an error
         assertFalse("Restoration should fail with invalid data", result);
     }
+    @Test
+    @SmallTest
+    public void testQuery_strictGrammar_blocksSubqueryInjection() {
+        setUpMockContext(true);
+        mTelephonyProviderTestable.fakeCallingUid(Process.FIRST_APPLICATION_UID);
+        mTelephonyProviderTestable.setLegacyApnCompatOverride(true);
+
+        // Baseline: Verify valid query succeeds
+        Cursor validCursor = mContentResolver.query(Carriers.CONTENT_URI,
+                new String[]{Carriers._ID},
+                null,
+                null,
+                null);
+        assertNotNull("Baseline query failed", validCursor);
+        validCursor.close();
+
+        // Test: Verify invalid query is blocked (returns null)
+        Cursor cursor = mContentResolver.query(Carriers.CONTENT_URI,
+                new String[]{Carriers._ID},
+                "_id IN (SELECT _id FROM siminfo)",
+                null,
+                null);
+        assertNull("Expected subquery injection to be blocked", cursor);
+    }
+
+    @Test
+    @SmallTest
+    public void testQuery_strictGrammar_blocksSubqueryInjectionInSort() {
+        setUpMockContext(true);
+        mTelephonyProviderTestable.fakeCallingUid(Process.FIRST_APPLICATION_UID);
+        mTelephonyProviderTestable.setLegacyApnCompatOverride(true);
+
+        // Baseline: Verify valid query succeeds
+        Cursor validCursor = mContentResolver.query(Carriers.CONTENT_URI,
+                new String[]{Carriers._ID},
+                null,
+                null,
+                "_id ASC");
+        assertNotNull("Baseline query failed", validCursor);
+        validCursor.close();
+
+        // Test: Verify invalid query is blocked (returns null)
+        Cursor cursor = mContentResolver.query(Carriers.CONTENT_URI,
+                new String[]{Carriers._ID},
+                null,
+                null,
+                "_id LIMIT (CASE WHEN (SELECT 1 FROM siminfo LIMIT 1) THEN 1 ELSE 0 END)");
+        assertNull("Expected subquery injection in sort to be blocked", cursor);
+    }
 
     @Test
     @SmallTest
@@ -2653,8 +2760,7 @@ public class TelephonyProviderTest {
         doReturn(mockPackageManager).when(mContext).getPackageManager();
         doReturn(new String[0]).when(mockPackageManager).getPackagesForUid(anyInt());
 
-        mTelephonyProviderTestable.setCompatOverride(
-                Carriers.APN_READING_PERMISSION_CHANGE_ID, false);
+        mTelephonyProviderTestable.setLegacyApnCompatOverride(true);
 
         ContentValues contentValues = new ContentValues();
         contentValues.put(Carriers.APN, "exampleApnName");
@@ -2683,8 +2789,7 @@ public class TelephonyProviderTest {
         doReturn(mockPackageManager).when(mContext).getPackageManager();
         doReturn(new String[0]).when(mockPackageManager).getPackagesForUid(anyInt());
 
-        mTelephonyProviderTestable.setCompatOverride(
-                Carriers.APN_READING_PERMISSION_CHANGE_ID, false);
+        mTelephonyProviderTestable.setLegacyApnCompatOverride(true);
         
         ContentValues contentValues = new ContentValues();
         contentValues.put(Carriers.APN, "exampleApnName");
@@ -2711,8 +2816,7 @@ public class TelephonyProviderTest {
         doReturn(mockPackageManager).when(mContext).getPackageManager();
         doReturn(new String[0]).when(mockPackageManager).getPackagesForUid(anyInt());
 
-        mTelephonyProviderTestable.setCompatOverride(
-                Carriers.APN_READING_PERMISSION_CHANGE_ID, false);
+        mTelephonyProviderTestable.setLegacyApnCompatOverride(true);
 
         ContentValues contentValues = new ContentValues();
         contentValues.put(Carriers.APN, "exampleApnName");

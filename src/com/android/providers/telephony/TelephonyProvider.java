@@ -169,11 +169,29 @@ public class TelephonyProvider extends ContentProvider
     private static final boolean DBG = true;
     private static final boolean VDBG = false; // STOPSHIP if true
 
-    private Handler mBackupHandler;
+    private volatile Handler mBackupHandler;
+    private final Object mBackupHandlerLock = new Object();
 
     @VisibleForTesting
     protected void setBackupHandler(Handler handler) {
         mBackupHandler = handler;
+    }
+
+    @VisibleForTesting
+    Handler getBackupHandler() {
+        if (Flags.writeSimAsync()) {
+            if (mBackupHandler == null) {
+                synchronized (mBackupHandlerLock) {
+                    if (mBackupHandler == null) {
+                        // Lazily initialize the handler to ensure background tasks can be posted
+                        // even if onCreate was not called (e.g. in some test scenarios).
+                        mBackupHandler = WorkerThread.getHandler();
+                        log("getBackupHandler: Initialized mBackupHandler");
+                    }
+                }
+            }
+        }
+        return mBackupHandler;
     }
 
     private static final int DATABASE_VERSION = 78 << 16;
@@ -749,10 +767,6 @@ public class TelephonyProvider extends ContentProvider
     static class Injector {
         int binderGetCallingUid() {
             return Binder.getCallingUid();
-        }
-
-        boolean isChangeEnabled(long changeId, int uid) {
-            return CompatChanges.isChangeEnabled(changeId, uid);
         }
     }
 
@@ -1380,10 +1394,18 @@ public class TelephonyProvider extends ContentProvider
                             + Telephony.SimInfo.COLUMN_WFC_IMS_ENABLED + " INTEGER DEFAULT -1;");
                     db.execSQL("ALTER TABLE " + SIMINFO_TABLE + " ADD COLUMN "
                             + Telephony.SimInfo.COLUMN_WFC_IMS_MODE + " INTEGER DEFAULT -1;");
-                    db.execSQL("ALTER TABLE " + SIMINFO_TABLE + " ADD COLUMN "
-                            + Telephony.SimInfo.COLUMN_WFC_IMS_ROAMING_MODE + " INTEGER DEFAULT -1;");
-                    db.execSQL("ALTER TABLE " + SIMINFO_TABLE + " ADD COLUMN "
-                            + Telephony.SimInfo.COLUMN_WFC_IMS_ROAMING_ENABLED + " INTEGER DEFAULT -1;");
+                    db.execSQL(
+                            "ALTER TABLE "
+                                    + SIMINFO_TABLE
+                                    + " ADD COLUMN "
+                                    + Telephony.SimInfo.COLUMN_WFC_IMS_ROAMING_MODE
+                                    + " INTEGER DEFAULT -1;");
+                    db.execSQL(
+                            "ALTER TABLE "
+                                    + SIMINFO_TABLE
+                                    + " ADD COLUMN "
+                                    + Telephony.SimInfo.COLUMN_WFC_IMS_ROAMING_ENABLED
+                                    + " INTEGER DEFAULT -1;");
                 } catch (SQLiteException e) {
                     if (DBG) {
                         log("onUpgrade skipping " + CARRIERS_TABLE + " upgrade. " +
@@ -2854,8 +2876,12 @@ public class TelephonyProvider extends ContentProvider
                             }
                         } catch (SQLException e) {
                             if (VDBG)
-                                log("dbh.copyPreservedApnsToNewTable insertWithOnConflict exception " +
-                                        e + " for cv " + cv);
+                                log(
+                                        "dbh.copyPreservedApnsToNewTable insertWithOnConflict"
+                                            + " exception "
+                                                + e
+                                                + " for cv "
+                                                + cv);
                             // Insertion failed which could be due to a conflict. Check if that is
                             // the case and merge the entries
                             Cursor oldRow = selectConflictingRow(db,
@@ -3571,10 +3597,6 @@ public class TelephonyProvider extends ContentProvider
     public boolean onCreate() {
         mOpenHelper = new DatabaseHelper(getContext());
         mDefaultSubId = SubscriptionManager.getDefaultSubscriptionId();
-        if (Flags.writeSimAsync()) {
-            // Initialize the handler used for background backup tasks.
-            mBackupHandler = WorkerThread.getHandler();
-        }
         boolean isNewBuild = false;
         String newBuildId = SystemProperties.get("ro.build.id", null);
         SharedPreferences sp = getContext().getSharedPreferences(BUILD_ID_FILE,
@@ -3813,6 +3835,31 @@ public class TelephonyProvider extends ContentProvider
                 || UserHandle.isSameApp(callingUid, Process.ROOT_UID);
     }
 
+    boolean isCallingFromSystemApp() {
+        try {
+            String callingPackage = getCallingPackage();
+            if (TextUtils.isEmpty(callingPackage)) {
+                return false;
+            }
+            Context context = getContext();
+            if (context != null) {
+                PackageManager pm = context.getPackageManager();
+                if (pm != null) {
+                    android.content.pm.ApplicationInfo appInfo =
+                            pm.getApplicationInfo(callingPackage, 0);
+                    if (appInfo != null) {
+                        return (appInfo.flags
+                                & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            // Can happen in tests or boot due to missing/mocked services
+            log("isCallingFromSystemApp: exception " + e);
+        }
+        return false;
+    }
+
     void ensureCallingFromSystemOrPhoneUid(String message) {
         if (!isCallingFromSystemOrPhoneUid()) {
             throw new SecurityException(message);
@@ -3949,9 +3996,14 @@ public class TelephonyProvider extends ContentProvider
      */
     @VisibleForTesting
     void writeSimSettingsToInternalStorageAsync(byte[] data) {
-        mBackupHandler.post(() -> {
-            writeSimSettingsToInternalStorage(data);
-        });
+        Handler handler = getBackupHandler();
+        if (handler != null) {
+            if (!handler.post(() -> {
+                writeSimSettingsToInternalStorage(data);
+            })) {
+                loge("writeSimSettingsToInternalStorageAsync: Failed to post task");
+            }
+        }
     }
 
     @VisibleForTesting
@@ -4199,21 +4251,23 @@ public class TelephonyProvider extends ContentProvider
         }
 
         // Update the internal file with subIds that we just restored.
-        previouslyRestoredSubIdsList.addAll(newlyRestoredSubIds);
-        backedUpDataBundle.putIntArray(
-                KEY_PREVIOUSLY_RESTORED_SUB_IDS,
-                previouslyRestoredSubIdsList.stream().mapToInt(i -> i).toArray());
-        try (ByteArrayOutputStream outputStream = new ByteArrayOutputStream()) {
-            backedUpDataBundle.writeToStream(outputStream);
-            if (Flags.writeSimAsync()) {
-                // Persist the updated list of restored subscriptions to internal storage.
-                writeSimSettingsToInternalStorageAsync(outputStream.toByteArray());
-            } else {
-                writeSimSettingsToInternalStorage(outputStream.toByteArray());
+        if (!newlyRestoredSubIds.isEmpty()) {
+            previouslyRestoredSubIdsList.addAll(newlyRestoredSubIds);
+            backedUpDataBundle.putIntArray(
+                    KEY_PREVIOUSLY_RESTORED_SUB_IDS,
+                    previouslyRestoredSubIdsList.stream().mapToInt(i -> i).toArray());
+            try (ByteArrayOutputStream outputStream = new ByteArrayOutputStream()) {
+                backedUpDataBundle.writeToStream(outputStream);
+                if (Flags.writeSimAsync()) {
+                    // Persist the updated list of restored subscriptions to internal storage.
+                    writeSimSettingsToInternalStorageAsync(outputStream.toByteArray());
+                } else {
+                    writeSimSettingsToInternalStorage(outputStream.toByteArray());
+                }
+            } catch (IOException e) {
+                loge("Not able to convert SimInfoDB to byte array. Not storing which subIds were "
+                        + "restored");
             }
-        } catch (IOException e) {
-            loge("Not able to convert SimInfoDB to byte array. Not storing which subIds were "
-                    + "restored");
         }
         log("mergeBackedUpDataToSimInfoDb: restoration complete. changed=" + changed);
         return changed;
@@ -4665,10 +4719,23 @@ public class TelephonyProvider extends ContentProvider
      */
     private Cursor queryInternal(Uri url, String[] projectionIn, String selection,
             String[] selectionArgs, String sort) {
+        boolean isCallingFromSystemOrPhone = isCallingFromSystemOrPhoneUid()
+                || isCallingFromSystemApp();
+        if (!isCallingFromSystemOrPhone) {
+            try {
+                SqlQueryChecker.checkQueryParametersForSubqueries(projectionIn, selection, sort);
+            } catch (IllegalArgumentException e) {
+                loge("Query rejected: " + e.getMessage());
+                return null;
+            }
+        }
         int subId = mDefaultSubId;
         String subIdString;
         SQLiteQueryBuilder qb = new SQLiteQueryBuilder();
         qb.setStrict(true); // a little protection from injection attacks
+        if (isCallingFromSystemOrPhone) {
+            qb.setStrictGrammar(true);
+        }
         qb.setTables(CARRIERS_TABLE);
 
         List<String> constraints = new ArrayList<String>();
@@ -4867,6 +4934,11 @@ public class TelephonyProvider extends ContentProvider
             qb.appendWhere(TextUtils.join(" AND ", constraints));
         }
 
+        // Only enforce APN reading compat restrictions if querying the carriers table.
+        if (CARRIERS_TABLE.equals(qb.getTables())) {
+            enforceLegacyApnReadingPermissionCompat(qb);
+        }
+
         synchronized (this) {
             SQLiteDatabase db = getReadableDatabase();
             Cursor ret = null;
@@ -4885,13 +4957,41 @@ public class TelephonyProvider extends ContentProvider
                     if (VDBG) log("query: selection modified to " + selection);
                 }
                 ret = qb.query(db, projectionIn, selection, selectionArgs, null, null, sort);
-            } catch (SQLException e) {
+            } catch (SQLException | IllegalArgumentException e) {
                 loge("got exception when querying: " + e);
             }
             if (ret != null) {
                 ret.setNotificationUri(getContext().getContentResolver(), url);
             }
             return ret;
+        }
+    }
+
+    private static final Map<String, String> sLegacyProjectionMap;
+    static {
+        sLegacyProjectionMap = new HashMap<>();
+        String[] columns = new String[] {
+                _ID, NAME, APN, PROXY, PORT, MMSPROXY, MMSPORT, SERVER, USER,
+                PASSWORD, MMSC, TYPE, NUMERIC, MCC, MNC, AUTH_TYPE, PROTOCOL,
+                ROAMING_PROTOCOL, CARRIER_ENABLED, BEARER, BEARER_BITMASK,
+                NETWORK_TYPE_BITMASK, MVNO_TYPE, MVNO_MATCH_DATA, SUBSCRIPTION_ID,
+                PROFILE_ID, MTU, EDITED_STATUS, USER_VISIBLE, USER_EDITABLE, OWNED_BY,
+                APN_SET_ID, CARRIER_ID, SKIP_464XLAT, CURRENT, MODEM_PERSIST, MAX_CONNECTIONS,
+                WAIT_TIME_RETRY, TIME_LIMIT_FOR_MAX_CONNECTIONS, MTU_V4, MTU_V6,
+                LINGERING_NETWORK_TYPE_BITMASK, ALWAYS_ON, INFRASTRUCTURE_BITMASK,
+                ESIM_BOOTSTRAP_PROVISIONING
+        };
+        for (String col : columns) {
+            sLegacyProjectionMap.put(col, col);
+        }
+    }
+
+    private void enforceLegacyApnReadingPermissionCompat(SQLiteQueryBuilder qb) {
+        if (!isApnReadingPermissionChangeEnabled()) {
+            // Legacy apps without APN permission are restricted to whitelisted queries.
+            qb.setStrictGrammar(true);
+            qb.setStrictColumns(true);
+            qb.setProjectionMap(sLegacyProjectionMap);
         }
     }
 
@@ -4968,7 +5068,12 @@ public class TelephonyProvider extends ContentProvider
         qb.appendWhereStandalone(NUMERIC + " = '" + mccmnc + "' OR " +
                 CARRIER_ID + " = '" + carrierId + "'");
 
-        ret = qb.query(db, null, selection, selectionArgs, null, null, sort);
+        try {
+            ret = qb.query(db, null, selection, selectionArgs, null, null, sort);
+        } catch (SQLException | IllegalArgumentException e) {
+            loge("getSubscriptionMatchingAPNList: got exception when querying: " + e);
+            return null;
+        }
         if (ret == null) {
             loge("subId:" + subId + " query current APN but cursor is null.");
             return null;
@@ -5146,6 +5251,7 @@ public class TelephonyProvider extends ContentProvider
     }
 
     private synchronized Uri insertSynchronized(Uri url, ContentValues initialValues) {
+        if (DBG) log("insertSynchronized: url=" + url);
         Pair<Uri, Boolean> rowAndNotify = insertSingleRow(url, initialValues);
         if (rowAndNotify.second) {
             getContext().getContentResolver().notifyChange(CONTENT_URI, null,
@@ -5818,7 +5924,7 @@ public class TelephonyProvider extends ContentProvider
         PackageManager packageManager = getContext().getPackageManager();
         packageManager = getContext().createContextAsUser(Binder.getCallingUserHandle(), 0)
                 .getPackageManager();
-        String[] packages = packageManager.getPackagesForUid(mInjector.binderGetCallingUid());
+        String[] packages = packageManager.getPackagesForUid(Binder.getCallingUid());
 
         TelephonyManager telephonyManager =
                 (TelephonyManager) getContext().getSystemService(Context.TELEPHONY_SERVICE);
@@ -5838,16 +5944,25 @@ public class TelephonyProvider extends ContentProvider
     }
 
     /**
-     * Check permission to query the database based on PlatformCompat settings -- if the compat
+     * Checks whether modern strict APN reading permission checks are enabled for the calling UID.
+     *
+     * @return true if the caller is required to hold WRITE_APN_SETTINGS or carrier privileges,
+     *         false if legacy compatibility fallback should be allowed.
+     */
+    @VisibleForTesting
+    protected boolean isApnReadingPermissionChangeEnabled() {
+        return CompatChanges.isChangeEnabled(
+                Telephony.Carriers.APN_READING_PERMISSION_CHANGE_ID,
+                Binder.getCallingUid());
+    }
+
+    /**
+     * Checks permission to query the database based on PlatformCompat settings -- if the compat
      * change is enabled, check WRITE_APN_SETTINGS or carrier privs for all queries. Otherwise,
      * use the legacy checkQueryPermission method to see if the query should be allowed.
      */
     private void checkPermissionCompat(int match, String[] projectionIn) {
-        boolean useNewBehavior = mInjector.isChangeEnabled(
-                Telephony.Carriers.APN_READING_PERMISSION_CHANGE_ID,
-                mInjector.binderGetCallingUid());
-
-        if (!useNewBehavior) {
+        if (!isApnReadingPermissionChangeEnabled()) {
             log("Using old permission behavior for telephony provider compat");
             checkQueryPermission(match, projectionIn);
         } else {

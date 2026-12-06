@@ -26,6 +26,9 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 
+import android.content.ContentProvider;
+import android.database.MatrixCursor;
+import android.provider.Contacts;
 import android.app.AppOpsManager;
 import android.app.admin.DevicePolicyManager;
 import android.content.ContentValues;
@@ -37,23 +40,24 @@ import android.database.ContentObserver;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
+import android.os.Process;
 import android.os.UserHandle;
+import android.platform.test.annotations.EnableFlags;
 import android.provider.Telephony;
 import android.telephony.SmsManager;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
+import android.telephony.emergency.EmergencyNumber;
 import android.test.mock.MockContentResolver;
 import android.util.Log;
 import android.view.textclassifier.TextClassificationManager;
-import android.platform.test.annotations.EnableFlags;
-import android.os.Process;
 
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.filters.SmallTest;
 
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.ISms;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.metrics.ReadRestrictionStatsLogger;
 
 import junit.framework.TestCase;
@@ -65,6 +69,8 @@ import org.mockito.MockitoAnnotations;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -221,7 +227,6 @@ public class SmsProviderTest extends TestCase {
 
     @Test
     @SmallTest
-    @EnableFlags(Flags.FLAG_SECURE_ACCESS_TO_RESTRICTED_RCS_MESSAGES)
     public void testInsert_logsReadRestrictionStats() {
         // insert test contentValues
         final ContentValues values = new ContentValues();
@@ -239,7 +244,6 @@ public class SmsProviderTest extends TestCase {
 
     @Test
     @SmallTest
-    @EnableFlags(Flags.FLAG_SECURE_ACCESS_TO_RESTRICTED_RCS_MESSAGES)
     public void testUpdate_downgradeToUnrestricted_logsReadRestrictionStats() {
         // insert test contentValues
         final ContentValues values = new ContentValues();
@@ -328,6 +332,87 @@ public class SmsProviderTest extends TestCase {
 
     @Test
     @SmallTest
+    public void testRawTableDelete_unauthorizedSubscription() throws Exception {
+        int subId = 1;
+        // Associate subId 1 with user.
+        List<SubscriptionInfo> subList = new ArrayList<>();
+        subList.add(new SubscriptionInfo.Builder().setId(subId).build());
+        doReturn(subList).when(mSubscriptionManager)
+                .getSubscriptionInfoListAssociatedWithUser(mMyUserHandle);
+        doReturn(true).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(subId, mMyUserHandle);
+
+        // Insert raw message.
+        ContentValues values = getFakeRawValue();
+        values.put(Telephony.Sms.SUBSCRIPTION_ID, subId);
+        Uri insertedUri = mContentResolver.insert(mRawUri, values);
+        assertNotNull(insertedUri);
+
+        // Mock SubscriptionManager to return empty list of subscriptions for the user,
+        // making the user unauthorized for the subId 1.
+        doReturn(new ArrayList<>()).when(mSubscriptionManager)
+                .getSubscriptionInfoListAssociatedWithUser(mMyUserHandle);
+        doReturn(false).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(subId, mMyUserHandle);
+
+        // Attempt to delete. It should return 0 rows deleted.
+        String where = "reference_number=?";
+        String[] whereArgs = {Integer.toString(mFakeRefNumber)};
+        assertEquals(0, mContentResolver.delete(mRawUri, where, whereArgs));
+
+        // Verify the row is still in the database.
+        Cursor cursor = mSmsProviderTestable.mDeOpenHelper.getReadableDatabase().query(
+                "raw", null, null, null, null, null, null);
+        assertEquals(1, cursor.getCount());
+        cursor.close();
+
+        // Attempt to delete via permanent delete. It should also return 0.
+        assertEquals(0, mContentResolver.delete(mRawUriPermanentDelete, where, whereArgs));
+
+        // Verify it is still there.
+        cursor = mSmsProviderTestable.mDeOpenHelper.getReadableDatabase().query(
+                "raw", null, null, null, null, null, null);
+        assertEquals(1, cursor.getCount());
+        cursor.close();
+    }
+
+    @Test
+    @SmallTest
+    public void testRawTableInsert_nonSystemPhone_fails() {
+        mSmsProviderTestable.mIsCallerSystemOrPhone = false;
+        assertNull(mContentResolver.insert(mRawUri, getFakeRawValue()));
+    }
+
+    @Test
+    @SmallTest
+    public void testRawTableDelete_nonSystemPhone_fails() {
+        // First insert with system permission
+        mSmsProviderTestable.mIsCallerSystemOrPhone = true;
+        assertEquals(Uri.parse("content://sms/raw/1"),
+                mContentResolver.insert(mRawUri, getFakeRawValue()));
+
+        // Then attempt delete without system permission
+        mSmsProviderTestable.mIsCallerSystemOrPhone = false;
+        String where = "reference_number=?";
+        String[] whereArgs = {Integer.toString(mFakeRefNumber)};
+        assertEquals(0, mContentResolver.delete(mRawUri, where, whereArgs));
+    }
+
+    @Test
+    @SmallTest
+    public void testRawTablePermanentDelete_nonSystemPhone_fails() {
+        // First insert with system permission
+        mSmsProviderTestable.mIsCallerSystemOrPhone = true;
+        assertEquals(Uri.parse("content://sms/raw/1"),
+                mContentResolver.insert(mRawUri, getFakeRawValue()));
+
+        // Then attempt permanent delete without system permission
+        mSmsProviderTestable.mIsCallerSystemOrPhone = false;
+        assertEquals(0, mContentResolver.delete(mRawUriPermanentDelete, null, null));
+    }
+
+    @Test
+    @SmallTest
     public void testQuery_withUnbalancedParentheses_returnsNull() {
         Uri testUri = Telephony.Sms.CONTENT_URI;
         String[] projection = new String[]{Telephony.Sms._ID};
@@ -360,9 +445,9 @@ public class SmsProviderTest extends TestCase {
         assertEquals(0, count);
     }
 
+
     @Test
     @SmallTest
-    @EnableFlags(Flags.FLAG_SECURE_ACCESS_TO_RESTRICTED_RCS_MESSAGES)
     public void testQuery_triesToReadAllMessages_logsReadRestrictionStats() {
                 final ContentValues values = new ContentValues();
         values.put(Telephony.Sms.ADDRESS, "12345");
@@ -560,39 +645,122 @@ public class SmsProviderTest extends TestCase {
     @Test
     @SmallTest
     public void testInsertRecentOtp_triggersClassification() {
-        final ContentValues values = new ContentValues();
-        values.put(Telephony.Sms.ADDRESS, "12345");
-        values.put(Telephony.Sms.BODY, "Your OTP code is 123456");
-        // 1 hour ago
-        long recentDate = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(1);
-        values.put(Telephony.Sms.DATE, recentDate);
-        values.put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX);
-        values.put(Telephony.Sms.THREAD_ID, 1);
+        mSmsProviderTestable.mScheduleOtpCheckLatch = new CountDownLatch(1);
+        try {
+            final ContentValues values = new ContentValues();
+            values.put(Telephony.Sms.ADDRESS, "12345");
+            values.put(Telephony.Sms.BODY, "Your OTP code is 123456");
+            // 1 hour ago
+            long recentDate = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(1);
+            values.put(Telephony.Sms.DATE, recentDate);
+            values.put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX);
+            values.put(Telephony.Sms.THREAD_ID, 1);
 
-        Uri uri = mContentResolver.insert(Uri.parse("content://sms"), values);
-        assertNotNull(uri);
+            Uri uri = mContentResolver.insert(Uri.parse("content://sms"), values);
+            assertNotNull(uri);
 
-        // Query directly from the database to avoid restricted view issues in tests
-        try (Cursor cursor = mSmsProviderTestable.mCeOpenHelper.getReadableDatabase().query(
-                "sms", new String[]{Telephony.Sms.CONTAINS_OTP},
-                "_id=?", new String[]{uri.getLastPathSegment()}, null, null, null)) {
-            assertTrue(cursor.moveToFirst());
-            // Should be PENDING initially
-            assertEquals(Telephony.Sms.OTP_TYPE_PENDING, cursor.getInt(0));
-        }
-
-        // Wait for classification to finish to avoid IllegalStateException in tearDown
-        eventually(() -> {
-            try (Cursor c = mSmsProviderTestable.mCeOpenHelper.getReadableDatabase().query(
+            // Query directly from the database to avoid restricted view issues in tests
+            try (Cursor cursor = mSmsProviderTestable.mCeOpenHelper.getReadableDatabase().query(
                     "sms", new String[]{Telephony.Sms.CONTAINS_OTP},
                     "_id=?", new String[]{uri.getLastPathSegment()}, null, null, null)) {
-                assertTrue(c.moveToFirst());
-                int containsOtp = c.getInt(0);
-                assertTrue("OTP classification should no longer be PENDING. Current value: "
-                                + containsOtp,
-                        containsOtp != Telephony.Sms.OTP_TYPE_PENDING);
+                assertTrue(cursor.moveToFirst());
+                // Should be PENDING initially
+                assertEquals(Telephony.Sms.OTP_TYPE_PENDING, cursor.getInt(0));
             }
-        });
+
+            // Unblock background scheduleOtpCheck task
+            mSmsProviderTestable.mScheduleOtpCheckLatch.countDown();
+
+            // Wait for classification to finish to avoid IllegalStateException in tearDown
+            eventually(() -> {
+                try (Cursor c = mSmsProviderTestable.mCeOpenHelper.getReadableDatabase().query(
+                        "sms", new String[]{Telephony.Sms.CONTAINS_OTP},
+                        "_id=?", new String[]{uri.getLastPathSegment()}, null, null, null)) {
+                    assertTrue(c.moveToFirst());
+                    int containsOtp = c.getInt(0);
+                    assertTrue("OTP classification should no longer be PENDING. Current value: "
+                                    + containsOtp,
+                            containsOtp != Telephony.Sms.OTP_TYPE_PENDING);
+                }
+            });
+        } finally {
+            if (mSmsProviderTestable.mScheduleOtpCheckLatch != null) {
+                mSmsProviderTestable.mScheduleOtpCheckLatch.countDown();
+                mSmsProviderTestable.mScheduleOtpCheckLatch = null;
+            }
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testQuery_restrictedUser_cannotReadEmergencySmsOfOtherUser() {
+        // 1. Mock TelephonyManager to return "911" as emergency number,
+        // and isEmergencyNumber("911") as true.
+        // Also mock FEATURE_TELEPHONY_CALLING to return true.
+        when(mPackageManager.hasSystemFeature(
+                PackageManager.FEATURE_TELEPHONY_CALLING)).thenReturn(true);
+        TelephonyManager mockTelephonyManager = mock(TelephonyManager.class);
+        when(mContext.getSystemService(TelephonyManager.class)).thenReturn(mockTelephonyManager);
+        when(mContext.getSystemService(Context.TELEPHONY_SERVICE)).thenReturn(mockTelephonyManager);
+
+        List<EmergencyNumber> emergencyNumberList = new ArrayList<>();
+        emergencyNumberList.add(new EmergencyNumber("911", "us", "000",
+                EmergencyNumber.EMERGENCY_SERVICE_CATEGORY_POLICE, null, 0, 0));
+        Map<Integer, List<EmergencyNumber>> emergencyNumberMap = Map.of(-1, emergencyNumberList);
+        when(mockTelephonyManager.getEmergencyNumberList()).thenReturn(emergencyNumberMap);
+        when(mockTelephonyManager.isEmergencyNumber("911")).thenReturn(true);
+
+        // 2. Insert an emergency SMS (address = 911) with subId = 1 (simulating victim's SMS)
+        final ContentValues values = new ContentValues();
+        values.put(Telephony.Sms.ADDRESS, "911");
+        values.put(Telephony.Sms.BODY, "emergency text");
+        values.put(Telephony.Sms.SUBSCRIPTION_ID, 1);
+        values.put(Telephony.Sms.THREAD_ID, 1);
+        Uri insertedUri = mContentResolver.insert(Uri.parse("content://sms"), values);
+        assertNotNull(insertedUri);
+
+        // 3. Mock SubscriptionManager to return ONLY subId = 2 for the caller (simulating caller
+        // has no access to subId 1)
+        List<SubscriptionInfo> subscriptionInfoList = new ArrayList<>();
+        SubscriptionInfo subscriptionInfo2 = new SubscriptionInfo.Builder()
+                .setId(2)
+                .setSimSlotIndex(1)
+                .build();
+        subscriptionInfoList.add(subscriptionInfo2);
+        when(mSubscriptionManager.getSubscriptionInfoListAssociatedWithUser(mMyUserHandle))
+                .thenReturn(subscriptionInfoList);
+        when(mSubscriptionManager.isSubscriptionAssociatedWithUser(2, mMyUserHandle))
+                .thenReturn(true);
+        when(mSubscriptionManager.isSubscriptionAssociatedWithUser(1, mMyUserHandle))
+                .thenReturn(false);
+
+        // 4. Ensure we have the sms_restricted view created
+        SQLiteDatabase db = mSmsProviderTestable.mCeOpenHelper.getWritableDatabase();
+        db.execSQL(
+                "CREATE VIEW IF NOT EXISTS sms_restricted AS SELECT _id, thread_id, address, "
+                        + "person, date, date_sent, protocol, read, status, type, "
+                        + "reply_path_present, subject, body, service_center, locked, sub_id,"
+                        + " error_code, creator, seen, read_restriction"
+                        + " FROM sms WHERE (type=1 OR type=2)");
+
+        try {
+            // 5. Query SMS as a restricted caller
+            Cursor cursor = mSmsProviderTestable.query(
+                    Telephony.Sms.CONTENT_URI, null, null, null, null);
+
+            // 6. Verify result
+            // BUGGY: The query will return the message because "address = 911" matches the
+            // emergency OR clause.
+            // FIXED: The query should return 0 rows because the caller only has access to subId 2.
+            assertNotNull(cursor);
+            assertEquals(
+                    "Restricted caller should not be able to read emergency SMS of other"
+                            + " subscriptions",
+                    0, cursor.getCount());
+            cursor.close();
+        } finally {
+            db.execSQL("DROP VIEW IF EXISTS sms_restricted");
+        }
     }
 
     private ContentValues getFakeRawValue() {
@@ -608,5 +776,145 @@ public class SmsProviderTest extends TestCase {
         values.put("message_body", mFakeMessageBody);
 
         return values;
+    }
+
+    @Test
+    @SmallTest
+    public void testInsertInboxSmsQueriesContactsAndPopulatesPerson() {
+        final String address = "+14255550251";
+        final long expectedPersonId = 123L;
+
+        ContentProvider fakeContactsProvider = new ContentProvider() {
+            @Override
+            public boolean onCreate() { return true; }
+
+            @Override
+            public Cursor query(Uri uri, String[] projection, String selection,
+                    String[] selectionArgs, String sortOrder) {
+                String filterUri = Contacts.Phones.CONTENT_FILTER_URL
+                        .toString();
+                if (uri.toString().startsWith(filterUri)) {
+                    String queryAddress = uri.getLastPathSegment();
+                    if (address.equals(queryAddress)) {
+                        String[] cols = projection != null ? projection
+                                : new String[] {Contacts.Phones.PERSON_ID};
+                        MatrixCursor cursor = new MatrixCursor(cols);
+                        cursor.addRow(new Object[] {expectedPersonId});
+                        return cursor;
+                    }
+                }
+                return null;
+            }
+            @Override
+            public String getType(Uri uri) { return null; }
+            @Override
+            public Uri insert(Uri uri, ContentValues values) { return null; }
+            @Override
+            public int delete(Uri uri, String selection, String[] selectionArgs) {
+                return 0;
+            }
+            @Override
+            public int update(Uri uri, ContentValues values, String selection,
+                    String[] selectionArgs) {
+                return 0;
+            }
+        };
+
+        // Initialize the fake provider with a context to avoid NPE in validateIncomingUri
+        ProviderInfo info = new ProviderInfo();
+        info.authority = Contacts.AUTHORITY;
+        fakeContactsProvider.attachInfo(mContext, info);
+
+        mContentResolver.addProvider(Contacts.AUTHORITY, fakeContactsProvider);
+
+        final ContentValues values = new ContentValues();
+        values.put(Telephony.Sms.ADDRESS, address);
+        values.put(Telephony.Sms.BODY, "test inbox");
+        values.put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX);
+        values.put(Telephony.Sms.THREAD_ID, 1L); // Bypass thread ID allocation
+
+        Uri uri = mContentResolver.insert(Telephony.Sms.CONTENT_URI, values);
+        assertNotNull(uri);
+
+        // Query the database to verify the person column is populated
+        Cursor cursor = mContentResolver.query(
+                uri,
+                new String[] {Telephony.Sms.PERSON},
+                /* selection= */ null,
+                /* selectionArgs= */ null,
+                /* sortOrder= */ null);
+        assertNotNull(cursor);
+        try {
+            assertTrue(cursor.moveToFirst());
+            assertEquals(expectedPersonId, cursor.getLong(0));
+        } finally {
+            cursor.close();
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testDeleteSmsAllIdWithDifferentSubIdFails() {
+        int mySubId = SmsManager.getDefaultSmsSubscriptionId();
+        int otherSubId = mySubId + 1;
+        if (otherSubId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            otherSubId++;
+        }
+
+        // Associate otherSubId with the user temporarily to allow insertion
+        doReturn(true).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(otherSubId, mMyUserHandle);
+
+        // Insert a message belonging to otherSubId
+        final ContentValues values = new ContentValues();
+        values.put(Telephony.Sms.SUBSCRIPTION_ID, otherSubId);
+        values.put(Telephony.Sms.ADDRESS, "123456");
+        values.put(Telephony.Sms.BODY, "Test message");
+        values.put(Telephony.Sms.THREAD_ID, 1L); // Bypass thread ID allocation
+
+        Uri uri = mContentResolver.insert(Telephony.Sms.CONTENT_URI, values);
+        assertNotNull(uri);
+        long messageId = Long.parseLong(uri.getLastPathSegment());
+
+        // Disassociate otherSubId from the user to simulate different user context
+        doReturn(false).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(otherSubId, mMyUserHandle);
+        // Ensure mySubId is still associated
+        doReturn(true).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(mySubId, mMyUserHandle);
+
+        // Configure getSubscriptionInfoListAssociatedWithUser to only return mySubId
+        List<SubscriptionInfo> subscriptionInfoList = new ArrayList<>();
+        SubscriptionInfo subscriptionInfo1 = new SubscriptionInfo.Builder()
+                .setId(mySubId)
+                .setSimSlotIndex(0)
+                .build();
+        subscriptionInfoList.add(subscriptionInfo1);
+        doReturn(subscriptionInfoList).when(mSubscriptionManager)
+                .getSubscriptionInfoListAssociatedWithUser(mMyUserHandle);
+
+        // Attempt to delete the message by ID
+        Uri deleteUri = Uri.withAppendedPath(
+                Telephony.Sms.CONTENT_URI, String.valueOf(messageId));
+        int deletedRows = mContentResolver.delete(deleteUri, null, null);
+
+        // Assertions: With the fix, deletedRows should be 0.
+        // Without the fix, it would be 1.
+        assertEquals(0, deletedRows);
+
+        // Verify the message is still in the database by re-associating otherSubId
+        doReturn(true).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(otherSubId, mMyUserHandle);
+        subscriptionInfoList.add(new SubscriptionInfo.Builder()
+                .setId(otherSubId)
+                .setSimSlotIndex(1)
+                .build());
+        doReturn(subscriptionInfoList).when(mSubscriptionManager)
+                .getSubscriptionInfoListAssociatedWithUser(mMyUserHandle);
+
+        Cursor checkCursor = mContentResolver.query(deleteUri, null, null, null, null);
+        assertNotNull(checkCursor);
+        assertEquals(1, checkCursor.getCount());
+        checkCursor.close();
     }
 }

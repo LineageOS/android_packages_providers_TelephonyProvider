@@ -62,7 +62,7 @@
                  android:restoreAnyVersion="true"
                  android:label="@string/app_label"
                  android:icon="@mipmap/ic_launcher"
-                 android:usesCleartextTraffic="true"
+                 android:networkSecurityConfig="@xml/network_security_config"
                  android:forceQueryable="true"
                  android:defaultToDeviceProtectedStorage="true"
                  android:directBootAware="true">
@@ -134,6 +134,12 @@
 
         <provider android:name="CarrierIdProvider"
                   android:authorities="carrier_id"
+                  android:exported="true"
+                  android:singleUser="true"
+                  android:multiprocess="false" />
+
+        <provider android:name="CarrierPrivilegesProvider"
+                  android:authorities="carrier_privileges"
                   android:exported="true"
                   android:singleUser="true"
                   android:multiprocess="false" />

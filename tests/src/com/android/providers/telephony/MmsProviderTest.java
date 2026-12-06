@@ -20,12 +20,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyString;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.spy;
-
-import androidx.test.core.app.ApplicationProvider;
 
 import android.app.AppOpsManager;
 import android.content.ContentValues;
@@ -43,19 +39,18 @@ import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.test.mock.MockContentResolver;
-import com.android.internal.telephony.metrics.ReadRestrictionStatsLogger;
 import android.util.Log;
-import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import org.mockito.Mock;
-import java.util.ArrayList;
-import java.util.List;
+
+import com.android.internal.telephony.metrics.ReadRestrictionStatsLogger;
+
 import junit.framework.TestCase;
 
 import org.junit.Test;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MmsProviderTest extends TestCase {
     private static final String TAG = "MmsProviderTest";
@@ -96,9 +91,15 @@ public class MmsProviderTest extends TestCase {
                 .thenReturn(PackageManager.PERMISSION_GRANTED);
         when(context.getUserId()).thenReturn(0);
         when(context.getPackageManager()).thenReturn(packageManager);
+        when(context.getPackageName()).thenReturn("com.android.providers.telephony");
+        try {
+            when(context.createPackageContextAsUser(anyString(), anyInt(), any(UserHandle.class)))
+                    .thenReturn(context);
+        } catch (PackageManager.NameNotFoundException e) {
+            // compiler requires handling NameNotFoundException
+        }
         when(context.getResources()).thenReturn(resources);
         when(resources.getString(anyInt())).thenReturn("");
-        ReadRestrictionStatsLogger.setInstance(mock(ReadRestrictionStatsLogger.class));
 
         SubscriptionManager subscriptionManager = mock(SubscriptionManager.class);
         UserManager userManager = mock(UserManager.class);
@@ -106,7 +107,7 @@ public class MmsProviderTest extends TestCase {
                 .thenReturn(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
         when(context.getSystemService(eq(Context.TELEPHONY_SUBSCRIPTION_SERVICE)))
                 .thenReturn(subscriptionManager);
-        when(context.getSystemServiceName(eq(UserManager.class)))
+        when(context.getSystemServiceName(eq(android.os.UserManager.class)))
                 .thenReturn(Context.USER_SERVICE);
         when(context.getSystemService(eq(Context.USER_SERVICE)))
                 .thenReturn(userManager);
@@ -121,6 +122,8 @@ public class MmsProviderTest extends TestCase {
         when(subscriptionManager.isSubscriptionAssociatedWithUser(anyInt(), any(UserHandle.class)))
                 .thenReturn(true);
         when(userManager.isManagedProfile(anyInt())).thenReturn(false);
+
+        ReadRestrictionStatsLogger.setInstance(mock(ReadRestrictionStatsLogger.class));
 
         /**
          * This is used to give the MmsProviderTest a mocked context which takes a
@@ -422,5 +425,115 @@ public class MmsProviderTest extends TestCase {
         Uri addrUri = Uri.parse("content://mms/1/addr");
         Uri resultUri = mContentResolver.insert(addrUri, values);
         assertNull(resultUri);
+    }
+
+    @Test
+    public void testInsertMms_clearsOrphanedPartsWithSameId() throws Exception {
+        when(context.getDir(eq(PARTS_DIR_NAME), anyInt())).thenReturn(partsDir);
+
+        // 1. Insert an orphaned image part for message ID 1 before any PDU is created.
+        ContentValues partValues = new ContentValues();
+        partValues.put(Telephony.Mms.Part.MSG_ID, 1);
+        partValues.put(Telephony.Mms.Part.CONTENT_TYPE, "image/jpeg");
+        partValues.put(Telephony.Mms.Part.CONTENT_LOCATION, "orphan.jpg");
+        partValues.put(Telephony.Mms.Part.SUBSCRIPTION_ID, 1);
+
+        Uri partUri = Uri.parse("content://mms/1/part");
+        Uri insertedPartUri = mContentResolver.insert(partUri, partValues);
+        assertNotNull(insertedPartUri);
+
+        // Verify the orphaned part exists in DB and the created file exists on disk.
+        String dataPath = null;
+        try (Cursor cursor = mContentResolver.query(partUri, null, null, null, null)) {
+            assertNotNull(cursor);
+            assertEquals(1, cursor.getCount());
+            assertTrue(cursor.moveToFirst());
+            dataPath = cursor.getString(cursor.getColumnIndexOrThrow(Telephony.Mms.Part._DATA));
+        }
+        assertNotNull(dataPath);
+        File partFile = new File(dataPath);
+        assertTrue(partFile.exists());
+
+        // 2. Insert a new MMS message which gets assigned ID 1.
+        ContentValues pduValues = getTestContentValues();
+        Uri mmsUri = mContentResolver.insert(Telephony.Mms.CONTENT_URI, pduValues);
+        assertEquals(Uri.parse("content://mms/1"), mmsUri);
+
+        // 3. Verify that the orphaned part was purged from the database and disk.
+        try (Cursor cursor = mContentResolver.query(partUri, null, null, null, null)) {
+            assertNotNull(cursor);
+            assertEquals(0, cursor.getCount());
+        }
+        assertFalse(partFile.exists());
+    }
+
+    @Test
+    public void testInsertMms_doesNotClearPartsWithDifferentId() throws Exception {
+        when(context.getDir(eq(PARTS_DIR_NAME), anyInt())).thenReturn(partsDir);
+
+        // 1. Insert a part for message ID 2.
+        ContentValues partValues = new ContentValues();
+        partValues.put(Telephony.Mms.Part.MSG_ID, 2);
+        partValues.put(Telephony.Mms.Part.CONTENT_TYPE, "image/jpeg");
+        partValues.put(Telephony.Mms.Part.CONTENT_LOCATION, "other.jpg");
+        partValues.put(Telephony.Mms.Part.SUBSCRIPTION_ID, 1);
+
+        Uri partUri2 = Uri.parse("content://mms/2/part");
+        Uri insertedPartUri = mContentResolver.insert(partUri2, partValues);
+        assertNotNull(insertedPartUri);
+
+        String dataPath = null;
+        try (Cursor cursor = mContentResolver.query(partUri2, null, null, null, null)) {
+            assertNotNull(cursor);
+            assertEquals(1, cursor.getCount());
+            assertTrue(cursor.moveToFirst());
+            dataPath = cursor.getString(cursor.getColumnIndexOrThrow(Telephony.Mms.Part._DATA));
+        }
+        assertNotNull(dataPath);
+        File partFile = new File(dataPath);
+        assertTrue(partFile.exists());
+
+        // 2. Insert a new MMS message which gets assigned ID 1.
+        ContentValues pduValues = getTestContentValues();
+        Uri mmsUri = mContentResolver.insert(Telephony.Mms.CONTENT_URI, pduValues);
+        assertEquals(Uri.parse("content://mms/1"), mmsUri);
+
+        // 3. Verify that the part for message ID 2 is NOT purged.
+        try (Cursor cursor = mContentResolver.query(partUri2, null, null, null, null)) {
+            assertNotNull(cursor);
+            assertEquals(1, cursor.getCount());
+        }
+        assertTrue(partFile.exists());
+    }
+
+    @Test
+    public void testInsertMms_clearsOrphanedTextPartsWithSameId() {
+        // 1. Insert an orphaned plain text part for message ID 1 before any PDU is created.
+        ContentValues partValues = new ContentValues();
+        partValues.put(Telephony.Mms.Part.MSG_ID, 1);
+        partValues.put(Telephony.Mms.Part.CONTENT_TYPE, "text/plain");
+        partValues.put(Telephony.Mms.Part.TEXT, "orphan plain text");
+        partValues.put(Telephony.Mms.Part.SUBSCRIPTION_ID, 1);
+
+        Uri partUri = Uri.parse("content://mms/1/part");
+        Uri insertedPartUri = mContentResolver.insert(partUri, partValues);
+        assertNotNull(insertedPartUri);
+
+        // Verify the orphaned text part exists in DB.
+        try (Cursor cursor = mContentResolver.query(partUri, null, null, null, null)) {
+            assertNotNull(cursor);
+            assertEquals(1, cursor.getCount());
+        }
+
+        // 2. Insert a new MMS message which gets assigned ID 1.
+        ContentValues pduValues = getTestContentValues();
+        Uri mmsUri = mContentResolver.insert(Telephony.Mms.CONTENT_URI, pduValues);
+        assertEquals(Uri.parse("content://mms/1"), mmsUri);
+
+        // 3. Verify that the orphaned text part was purged from the database.
+        try (Cursor cursor = mContentResolver.query(partUri, null, null, null, null)) {
+            assertNotNull(cursor);
+            assertEquals(0, cursor.getCount());
+        }
     }
 }

@@ -71,6 +71,54 @@ carrier_id {
     mccmnc_tuple: "26206"
     spn: "T-Campus"
   }
+  carrier_attribute {
+    mccmnc_tuple: "90140"
+    gid1: "01"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "90140"
+    gid1: "02"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "90140"
+    gid1: "03"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "90140"
+    gid1: "04"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "90140"
+    gid1: "99"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "90140"
+    gid1: "4B"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "90140"
+    gid1: "4b"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "90140"
+    spn: "Telekom.de"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "90140"
+    spn: "T-Campus"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "90140"
+    spn: "T-Mobile D"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "90140"
+    spn: "Business"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "90140"
+    spn: "Privat"
+  }
 }
 carrier_id {
   canonical_id: 4
@@ -2249,7 +2297,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 1137
-  carrier_name: "Globalstar"
+  carrier_name: "BBIX"
   carrier_attribute {
     mccmnc_tuple: "90104"
   }
@@ -3504,6 +3552,9 @@ carrier_id {
   carrier_attribute {
     mccmnc_tuple: "46006"
   }
+  carrier_attribute {
+    mccmnc_tuple: "46010"
+  }
 }
 carrier_id {
   canonical_id: 1437
@@ -3624,7 +3675,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 1453
-  carrier_name: "O2"
+  carrier_name: "o2 - de"
   carrier_attribute {
     mccmnc_tuple: "26203"
     mccmnc_tuple: "26205"
@@ -3633,7 +3684,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 1454
-  carrier_name: "O2"
+  carrier_name: "o2 - de"
   carrier_attribute {
     mccmnc_tuple: "26207"
     mccmnc_tuple: "26208"
@@ -3763,7 +3814,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 1472
-  carrier_name: "Movistar"
+  carrier_name: "Tigo"
   carrier_attribute {
     mccmnc_tuple: "74000"
   }
@@ -4042,7 +4093,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 1512
-  carrier_name: "Magti GSM Ltd."
+  carrier_name: "MagtiCom"
   carrier_attribute {
     mccmnc_tuple: "28202"
   }
@@ -6289,7 +6340,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 1839
-  carrier_name: "Verizon Wireless"
+  carrier_name: "Verizon"
   carrier_attribute {
     mccmnc_tuple: "20404"
     gid1: "BAE0000000000000"
@@ -6528,7 +6579,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 1863
-  carrier_name: "Movistar"
+  carrier_name: "Tigo"
   carrier_attribute {
     mccmnc_tuple: "74807"
   }
@@ -7212,7 +7263,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 1950
-  carrier_name: "life:)"
+  carrier_name: "Life"
   carrier_attribute {
     mccmnc_tuple: "25704"
   }
@@ -9197,6 +9248,18 @@ carrier_id {
     mccmnc_tuple: "45408"
     gid1: "547275554b3030656e"
   }
+  carrier_attribute {
+    mccmnc_tuple: "22876"
+    gid1: "547275554b3030656e"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "27227"
+    gid1: "547275554b3030656e"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "72455"
+    gid1: "547275554b3030656e"
+  }
 }
 carrier_id {
   canonical_id: 2144
@@ -9875,6 +9938,9 @@ carrier_id {
   carrier_attribute {
     mccmnc_tuple: "20404"
     spn: "中国电信"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "46012"
   }
 }
 carrier_id {
@@ -10782,7 +10848,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 2360
-  carrier_name: "O2"
+  carrier_name: "o2 - de"
   carrier_attribute {
     mccmnc_tuple: "26203"
     gid1: "010301FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
@@ -10811,7 +10877,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 2361
-  carrier_name: "O2"
+  carrier_name: "o2 - de"
   carrier_attribute {
     mccmnc_tuple: "26207"
     gid1: "010301FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
@@ -11694,7 +11760,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 2488
-  carrier_name: "IZZI"
+  carrier_name: "izzi"
   carrier_attribute {
     mccmnc_tuple: "334140"
     spn: "izzi"
@@ -12472,6 +12538,35 @@ carrier_id {
   }
 }
 carrier_id {
+  canonical_id: 2570
+  carrier_name: "Orange MVNOs"
+  carrier_attribute {
+    mccmnc_tuple: "20801"
+    spn: "Holafly"
+    gid1: "0407FFFF"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "20801"
+    spn: "Airalo"
+    gid1: "41FFFFFF"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "20801"
+    spn: "Roamance"
+    gid1: "4E58FFFF"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "20801"
+    spn: "USIMS"
+    gid1: "cc11FFFF"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "20801"
+    spn: "Gigs"
+    gid1: "4749FFFF"
+  }
+}
+carrier_id {
   canonical_id: 2571
   carrier_name: "IZI"
   carrier_attribute {
@@ -13117,7 +13212,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 2621
-  carrier_name: "Boost"
+  carrier_name: "Home"
   carrier_attribute {
     mccmnc_tuple: "302220"
     gid1: "6638"
@@ -13125,7 +13220,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 2622
-  carrier_name: "Boost"
+  carrier_name: "Home"
   carrier_attribute {
     mccmnc_tuple: "302220"
     gid1: "6838"
@@ -13346,7 +13441,7 @@ carrier_id {
 }
 carrier_id {
   canonical_id: 2644
-  carrier_name: "IMOWI"
+  carrier_name: "imowi"
   carrier_attribute {
     mccmnc_tuple: "722210"
   }
@@ -13520,6 +13615,18 @@ carrier_id {
   carrier_attribute {
     mccmnc_tuple: "302220"
     gid1: "7911"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "314970"
+    spn: "popcorn"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "316060"
+    spn: "popcorn"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "26001"
+    gid1: "706f7031"
   }
 }
 carrier_id {
@@ -13772,7 +13879,6 @@ carrier_id {
   carrier_name: "XPhone"
   carrier_attribute {
     mccmnc_tuple: "42521"
-    spn: "xphone"
   }
 }
 carrier_id {
@@ -13955,6 +14061,252 @@ carrier_id {
     spn: "Tagtel"
     gid1: "FF"
     gid2: "FF"
+  }
+}
+carrier_id {
+  canonical_id: 2717
+  carrier_name: "Ringer Mobility"
+  carrier_attribute {
+    mccmnc_tuple: "314740"
+    spn: "Ringer Mobile"
+  }
+}
+carrier_id {
+  canonical_id: 2718
+  carrier_name: "Astound Broadband"
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "6911"
+  }
+}
+carrier_id {
+  canonical_id: 2719
+  carrier_name: "MVNO Connect"
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "69"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "100"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "107"
+  }
+}
+carrier_id {
+  canonical_id: 2720
+  carrier_name: "321 Communications"
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "6912"
+  }
+}
+carrier_id {
+  canonical_id: 2721
+  carrier_name: "Bark"
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "8135"
+  }
+}
+carrier_id {
+  canonical_id: 2722
+  carrier_name: "Reach"
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "6972"
+  }
+}
+carrier_id {
+  canonical_id: 2723
+  carrier_name: "Really Communications"
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "6913"
+  }
+}
+carrier_id {
+  canonical_id: 2724
+  carrier_name: "Fliggs Mobile"
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "6916"
+  }
+}
+carrier_id {
+  canonical_id: 2725
+  carrier_name: "New York Mobile"
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "6919"
+  }
+}
+carrier_id {
+  canonical_id: 2726
+  carrier_name: "Joonto"
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "6914"
+  }
+}
+carrier_id {
+  canonical_id: 2727
+  carrier_name: "Smartless"
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "6922"
+  }
+}
+carrier_id {
+  canonical_id: 2728
+  carrier_name: "Noble"
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "6923"
+  }
+}
+carrier_id {
+  canonical_id: 2729
+  carrier_name: "Voicenter"
+  carrier_attribute {
+    mccmnc_tuple: "42510"
+    spn: "Voicenter"
+  }
+}
+carrier_id {
+  canonical_id: 2730
+  carrier_name: "AiR by Lexvor"
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "6927"
+  }
+}
+carrier_id {
+  canonical_id: 2731
+  carrier_name: "TruphoneMVNO"
+  carrier_attribute {
+    mccmnc_tuple: "20812"
+    gid1: "314747454E45524943"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "45408"
+    gid1: "314747454E45524943"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "72455"
+    gid1: "314747454E45524943"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "27227"
+    gid1: "314747454E45524943"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "22876"
+    gid1: "314747454E45524943"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "310300"
+    gid1: "314747454E45524943"
+  }
+}
+carrier_id {
+  canonical_id: 2732
+  carrier_name: "PWG/Cintex"
+  carrier_attribute {
+    mccmnc_tuple: "310240"
+    gid1: "4352"
+  }
+}
+carrier_id {
+  canonical_id: 2734
+  carrier_name: "Abc-LTE"
+  carrier_attribute {
+    mccmnc_tuple: "314990"
+  }
+}
+carrier_id {
+  canonical_id: 2735
+  carrier_name: "Shatel Mobile"
+  carrier_attribute {
+    mccmnc_tuple: "43208"
+    spn: "Shatel Mobile"
+  }
+}
+carrier_id {
+  canonical_id: 2736
+  carrier_name: "IPKO Kosovo"
+  carrier_attribute {
+    mccmnc_tuple: "22102"
+    spn: "IPKO"
+  }
+}
+carrier_id {
+  canonical_id: 2737
+  carrier_name: "blue mobile"
+  carrier_attribute {
+    mccmnc_tuple: "44024"
+    gid1: "9424"
+  }
+}
+carrier_id {
+  canonical_id: 2738
+  carrier_name: "AirGSM"
+  carrier_attribute {
+    mccmnc_tuple: "20435"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "52501"
+    gid1: "41"
+  }
+}
+carrier_id {
+  canonical_id: 2739
+  carrier_name: "Red Bull Mobile"
+  carrier_attribute {
+    mccmnc_tuple: "42010"
+    spn: "Red Bull Mobile"
+    gid1: "6F3E"
+    gid2: "6F3F"
+  }
+}
+carrier_id {
+  canonical_id: 2740
+  carrier_name: "Sky"
+  carrier_attribute {
+    mccmnc_tuple: "22210"
+    spn: "Sky"
+    gid1: "21"
+  }
+}
+carrier_id {
+  canonical_id: 2742
+  carrier_name: "Lebara"
+  carrier_attribute {
+    mccmnc_tuple: "42006"
+    spn: "Lebara"
+  }
+}
+carrier_id {
+  canonical_id: 2743
+  carrier_name: "Free Caraibes"
+  carrier_attribute {
+    mccmnc_tuple: "34004"
+    spn: "Free"
+    gid1: "F008"
+  }
+  carrier_attribute {
+    mccmnc_tuple: "34009"
+    spn: "Free"
+    gid1: "F008"
+  }
+}
+carrier_id {
+  canonical_id: 2744
+  carrier_name: "Ev-Mobile"
+  carrier_attribute {
+    mccmnc_tuple: "302354"
   }
 }
 carrier_id {
@@ -14198,4 +14550,4 @@ carrier_id {
   }
   parent_canonical_id: 2023
 }
-version: 16777282
+version: 16777284

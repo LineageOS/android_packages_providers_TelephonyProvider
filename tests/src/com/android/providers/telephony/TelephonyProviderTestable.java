@@ -25,6 +25,11 @@ import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.util.WorkerThread;
 
+import org.junit.Assert;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
 /**
  * A subclass of TelephonyProvider used for testing on an in-memory database
  */
@@ -57,9 +62,58 @@ public class TelephonyProviderTestable extends TelephonyProvider {
         return true;
     }
 
+    private boolean mLegacyApnCompatOverride = false;
+
+    public void setLegacyApnCompatOverride(boolean override) {
+        mLegacyApnCompatOverride = override;
+    }
+
+    @Override
+    protected boolean isApnReadingPermissionChangeEnabled() {
+        if (mLegacyApnCompatOverride) {
+            return false;
+        }
+        return true;
+    }
+
     // close mDbHelper database object
     protected void closeDatabase() {
         mDbHelper.close();
+    }
+
+    /**
+     * Wait for any pending tasks on the backup handler to complete.
+     */
+    public void waitForBackup() {
+        if (!Flags.writeSimAsync()) {
+            return;
+        }
+
+        android.os.Handler handler = getBackupHandler();
+        if (handler == null) {
+            Log.d(TAG, "waitForBackup: handler is null, skipping");
+            return;
+        }
+
+        if (handler.getLooper() == null) {
+            Log.d(TAG, "waitForBackup: handler looper is null (likely a mock), skipping");
+            return;
+        }
+
+        Log.d(TAG, "waitForBackup: Waiting for background tasks to complete...");
+        final CountDownLatch latch = new CountDownLatch(1);
+        if (!handler.post(latch::countDown)) {
+            Assert.fail("Failed to post countdown task to backup handler");
+        }
+
+        try {
+            if (!latch.await(5, TimeUnit.SECONDS)) {
+                Assert.fail("Timeout waiting for backup tasks to complete");
+            }
+            Log.d(TAG, "waitForBackup: Background tasks completed");
+        } catch (InterruptedException e) {
+            Assert.fail("Interrupted while waiting for backup: " + e.getMessage());
+        }
     }
 
     @Override
@@ -89,9 +143,6 @@ public class TelephonyProviderTestable extends TelephonyProvider {
         mMockInjector.fakeCallingUid(uid);
     }
 
-    public void setCompatOverride(long changeId, boolean enabled) {
-        mMockInjector.setCompatOverride(changeId, enabled);
-    }
 
     /**
      * An in memory DB for TelephonyProviderTestable to use
@@ -127,7 +178,6 @@ public class TelephonyProviderTestable extends TelephonyProvider {
 
     static class MockInjector extends Injector {
         private int callingUid = 0;
-        private final java.util.HashMap<Long, Boolean> compatOverrides = new java.util.HashMap<>();
 
         @Override
         int binderGetCallingUid() {
@@ -136,15 +186,6 @@ public class TelephonyProviderTestable extends TelephonyProvider {
 
         void fakeCallingUid(int uid) {
             callingUid = uid;
-        }
-
-        @Override
-        boolean isChangeEnabled(long changeId, int uid) {
-            return compatOverrides.getOrDefault(changeId, true);
-        }
-
-        void setCompatOverride(long changeId, boolean enabled) {
-            compatOverrides.put(changeId, enabled);
         }
     }
 }

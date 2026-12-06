@@ -17,6 +17,7 @@
 package com.android.providers.telephony;
 
 import static com.android.providers.telephony.SmsProvider.NO_ERROR_CODE;
+import static com.android.providers.telephony.flags.Flags.enableWalForMmsSmsDb;
 
 import android.annotation.NonNull;
 import android.content.BroadcastReceiver;
@@ -72,6 +73,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+
 /**
  * A {@link SQLiteOpenHelper} that handles DB management of SMS and MMS tables.
  *
@@ -110,6 +112,17 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
                         "      ELSE 0" +
                         "    END" +
                         "  WHERE threads._id = new." + Sms.THREAD_ID + "; ";
+
+    private static String restrictedSnippet(String prefix, String column) {
+        return "CASE WHEN (" + prefix + "read_restriction & " +
+                        ReadRestrictionValues.READ_RESTRICTION_RESTRICTED +
+                        ") <> 0 THEN '' ELSE " + prefix + column + " END";
+    }
+
+    private static final String SMS_RESTRICTED_SNIPPET = restrictedSnippet("new.", Sms.BODY);
+    private static final String PDU_RESTRICTED_SNIPPET = restrictedSnippet("new.", Mms.SUBJECT);
+    private static final String SMS_SNIPPET_COLUMN = restrictedSnippet("", Sms.BODY);
+    private static final String PDU_SNIPPET_COLUMN = restrictedSnippet("", Mms.SUBJECT);
 
     private static final String UPDATE_THREAD_COUNT_ON_NEW =
                         "  UPDATE threads SET message_count = " +
@@ -223,7 +236,7 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
                         "BEGIN" +
                         "  UPDATE threads SET" +
                         "    date = (strftime('%s','now') * 1000), " +
-                        "    snippet = new." + Sms.BODY + ", " +
+                        "    snippet = " + SMS_RESTRICTED_SNIPPET + ", " +
                         "    snippet_cs = 0" +
                         "  WHERE threads._id = new." + Sms.THREAD_ID + "; " +
                         UPDATE_THREAD_COUNT_ON_NEW +
@@ -261,7 +274,7 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
                         "BEGIN" +
                         "  UPDATE threads SET" +
                         "    date = (strftime('%s','now') * 1000), " +
-                        "    snippet = new." + Mms.SUBJECT + ", " +
+                        "    snippet = " + PDU_RESTRICTED_SNIPPET + ", " +
                         "    snippet_cs = new." + Mms.SUBJECT_CHARSET +
                         "  WHERE threads._id = new." + Mms.THREAD_ID + "; " +
                         UPDATE_THREAD_COUNT_ON_NEW +
@@ -271,14 +284,16 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
     private static final String UPDATE_THREAD_SNIPPET_SNIPPET_CS_ON_DELETE =
                         "  UPDATE threads SET snippet = " +
                         "   (SELECT snippet FROM" +
-                        "     (SELECT date * 1000 AS date, sub AS snippet, thread_id FROM pdu" +
-                        "      UNION SELECT date, body AS snippet, thread_id FROM sms)" +
+                        "     (SELECT date * 1000 AS date, " + PDU_SNIPPET_COLUMN +
+                        "             AS snippet, thread_id FROM pdu" +
+                        "      UNION ALL SELECT date, " + SMS_SNIPPET_COLUMN +
+                        "             AS snippet, thread_id FROM sms)" +
                         "    WHERE thread_id = OLD.thread_id ORDER BY date DESC LIMIT 1) " +
                         "  WHERE threads._id = OLD.thread_id; " +
                         "  UPDATE threads SET snippet_cs = " +
                         "   (SELECT snippet_cs FROM" +
                         "     (SELECT date * 1000 AS date, sub_cs AS snippet_cs, thread_id FROM pdu" +
-                        "      UNION SELECT date, 0 AS snippet_cs, thread_id FROM sms)" +
+                        "      UNION ALL SELECT date, 0 AS snippet_cs, thread_id FROM sms)" +
                         "    WHERE thread_id = OLD.thread_id ORDER BY date DESC LIMIT 1) " +
                         "  WHERE threads._id = OLD.thread_id; ";
 
@@ -352,7 +367,7 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
     private static boolean sFakeLowStorageTest = false;     // for testing only
 
     static final String DATABASE_NAME = "mmssms.db";
-    static final int DATABASE_VERSION = 73;
+    static final int DATABASE_VERSION = 76;
     private static final int IDLE_CONNECTION_TIMEOUT_MS = 30000;
 
     private final Context mContext;
@@ -402,7 +417,10 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
         mContext = context;
         // Memory optimization - close idle connections after 30s of inactivity
         setIdleConnectionTimeout(IDLE_CONNECTION_TIMEOUT_MS);
-        setWriteAheadLoggingEnabled(false);
+        // Enable Write-Ahead Logging (WAL) to resolve lock contention
+        // (SQLITE_BUSY / SQLiteDatabaseLockedException) by allowing
+        // concurrent database reads while write transactions are active.
+        setWriteAheadLoggingEnabled(enableWalForMmsSmsDb());
         try {
             PhoneFactory.addLocalLog(TAG, 64);
         } catch (IllegalArgumentException e) {
@@ -560,11 +578,13 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
             // the thread.
             db.execSQL(
                     " WITH matches AS (" +
-                        " SELECT date * 1000 AS date, sub AS snippet, sub_cs AS snippet_cs, thread_id" +
+                        " SELECT date * 1000 AS date," + PDU_SNIPPET_COLUMN +
+                        " AS snippet, sub_cs AS snippet_cs, thread_id" +
                         " FROM pdu" +
                         " WHERE thread_id = threads._id" +
-                        " UNION" +
-                        " SELECT date, body AS snippet, 0 AS snippet_cs, thread_id" +
+                        " UNION ALL " +
+                        " SELECT date," + SMS_SNIPPET_COLUMN +
+                        " AS snippet, 0 AS snippet_cs, thread_id" +
                         " FROM sms" +
                         " WHERE thread_id = threads._id" +
                         " ORDER BY date DESC" +
@@ -816,6 +836,7 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
     private void createIndices(SQLiteDatabase db) {
         createThreadIdIndex(db);
         createThreadIdDateIndex(db);
+        createPduThreadIdReadDateIndex(db, -1, -1, -1);
         createPartMidIndex(db);
         createAddrMsgIdIndex(db);
     }
@@ -1136,30 +1157,15 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
 
         // Updates threads table whenever a message in pdu is updated.
         db.execSQL("DROP TRIGGER IF EXISTS pdu_update_thread_date_subject_on_update");
-        db.execSQL("CREATE TRIGGER pdu_update_thread_date_subject_on_update AFTER" +
-                   "  UPDATE OF " + Mms.DATE + ", " + Mms.SUBJECT + ", " + Mms.MESSAGE_BOX +
-                   "  ON " + MmsProvider.TABLE_PDU + " " +
-                   PDU_UPDATE_THREAD_CONSTRAINTS +
-                   PDU_UPDATE_THREAD_DATE_SNIPPET_COUNT_ON_UPDATE);
+        createPduUpdateThreadDateSubjectOnUpdateTrigger(db);
 
         // Update threads table whenever a message in pdu is deleted
         db.execSQL("DROP TRIGGER IF EXISTS pdu_update_thread_on_delete");
-        db.execSQL("CREATE TRIGGER pdu_update_thread_on_delete " +
-                   "AFTER DELETE ON pdu " +
-                   "BEGIN " +
-                   "  UPDATE threads SET " +
-                   "     date = (strftime('%s','now') * 1000)" +
-                   "  WHERE threads._id = old." + Mms.THREAD_ID + "; " +
-                   UPDATE_THREAD_COUNT_ON_OLD +
-                   UPDATE_THREAD_SNIPPET_SNIPPET_CS_ON_DELETE +
-                   "END;");
+        createPduUpdateThreadOnDeleteTrigger(db);
 
         // Updates threads table whenever a message is added to pdu.
         db.execSQL("DROP TRIGGER IF EXISTS pdu_update_thread_on_insert");
-        db.execSQL("CREATE TRIGGER pdu_update_thread_on_insert AFTER INSERT ON " +
-                   MmsProvider.TABLE_PDU + " " +
-                   PDU_UPDATE_THREAD_CONSTRAINTS +
-                   PDU_UPDATE_THREAD_DATE_SNIPPET_COUNT_ON_UPDATE);
+        createPduUpdateThreadOnInsertTrigger(db);
 
         // Updates threads table whenever a message in pdu is updated.
         db.execSQL("DROP TRIGGER IF EXISTS pdu_update_thread_read_on_update");
@@ -1197,10 +1203,8 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
                    "  WHERE _id = OLD.thread_id; " +
                    "END;");
 
-        if (Flags.secureAccessToRestrictedRcsMessages()) {
-            db.execSQL(UPDATE_THREAD_READ_RESTRICTION_ON_INSERT_PDU_TRIGGER);
-            db.execSQL(UPDATE_THREAD_READ_RESTRICTION_ON_UPDATE_PDU_TRIGGER);
-        }
+        db.execSQL(UPDATE_THREAD_READ_RESTRICTION_ON_INSERT_PDU_TRIGGER);
+        db.execSQL(UPDATE_THREAD_READ_RESTRICTION_ON_UPDATE_PDU_TRIGGER);
     }
 
     // N.B.: Whenever the columns here are changed, the columns in
@@ -1382,19 +1386,13 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
     // TODO Check the query plans for these triggers.
     private void createCommonTriggers(SQLiteDatabase db) {
         // Updates threads table whenever a message is added to sms.
-        db.execSQL("CREATE TRIGGER sms_update_thread_on_insert AFTER INSERT ON sms " +
-                   SMS_UPDATE_THREAD_DATE_SNIPPET_COUNT_ON_UPDATE);
+        createSmsUpdateThreadOnInsertTrigger(db);
 
-        if (Flags.secureAccessToRestrictedRcsMessages()) {
-            db.execSQL(UPDATE_THREAD_READ_RESTRICTION_ON_INSERT_SMS_TRIGGER);
-            db.execSQL(UPDATE_THREAD_READ_RESTRICTION_ON_UPDATE_SMS_TRIGGER);
-        }
+        db.execSQL(UPDATE_THREAD_READ_RESTRICTION_ON_INSERT_SMS_TRIGGER);
+        db.execSQL(UPDATE_THREAD_READ_RESTRICTION_ON_UPDATE_SMS_TRIGGER);
 
         // Updates threads table whenever a message in sms is updated.
-        db.execSQL("CREATE TRIGGER sms_update_thread_date_subject_on_update AFTER" +
-                   "  UPDATE OF " + Sms.DATE + ", " + Sms.BODY + ", " + Sms.TYPE +
-                   "  ON sms " +
-                   SMS_UPDATE_THREAD_DATE_SNIPPET_COUNT_ON_UPDATE);
+        createSmsUpdateThreadDateSubjectOnUpdateTrigger(db);
 
         // Updates threads table whenever a message in sms is updated.
         db.execSQL("CREATE TRIGGER sms_update_thread_read_on_update AFTER" +
@@ -1470,9 +1468,7 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
                    "  WHERE _id = NEW.thread_id; " +
                    "END;");
 
-        if (Flags.secureAccessToRestrictedRcsMessages()) {
-            db.execSQL(UPDATE_CANONICAL_ADDRESS_ON_THREAD_RESTRICTION_CHANGE_TRIGGER);
-        }
+        db.execSQL(UPDATE_CANONICAL_ADDRESS_ON_THREAD_RESTRICTION_CHANGE_TRIGGER);
     }
 
     @Override
@@ -2026,6 +2022,53 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
             } finally {
                 db.endTransaction();
             }
+            // fall through
+        case 73:
+            if (currentVersion <= 73) {
+                return;
+            }
+            db.beginTransaction();
+            try {
+                upgradeDatabaseToVersion74(db, oldVersion, currentVersion);
+                db.setTransactionSuccessful();
+            } catch (Throwable ex) {
+                Log.e(TAG, ex.getMessage(), ex);
+                break; // force to destroy all old data;
+            } finally {
+                db.endTransaction();
+            }
+            // fall through
+        case 74:
+            if (currentVersion <= 74) {
+                return;
+            }
+            db.beginTransaction();
+            try {
+                upgradeDatabaseToVersion75(db);
+                db.setTransactionSuccessful();
+            } catch (Throwable ex) {
+                Log.e(TAG, "[upgradeDatabaseToVersion75] " + ex.getMessage(), ex);
+                logException(ex, oldVersion, currentVersion, 75);
+                break; // force to destroy all old data;
+            } finally {
+                db.endTransaction();
+            }
+            // fall through
+        case 75:
+            if (currentVersion <= 75) {
+                return;
+            }
+            db.beginTransaction();
+            try {
+                upgradeDatabaseToVersion76(db);
+                db.setTransactionSuccessful();
+            } catch (Throwable ex) {
+                Log.e(TAG, "[upgradeDatabaseToVersion76] " + ex.getMessage(), ex);
+                logException(ex, oldVersion, currentVersion, 76);
+                break; // force to destroy all old data;
+            } finally {
+                db.endTransaction();
+            }
             return;
         }
 
@@ -2431,6 +2474,92 @@ public class MmsSmsDatabaseHelper extends SQLiteOpenHelper {
                     + e);
             logException(e, oldVersion, currentVersion, 73);
         }
+    }
+
+    private void upgradeDatabaseToVersion74(SQLiteDatabase db, int oldVersion, int currentVersion) {
+        createPduThreadIdReadDateIndex(db, oldVersion, currentVersion, 74);
+    }
+
+    private void upgradeDatabaseToVersion75(SQLiteDatabase db) {
+        // updateThreads is omitted in the upgrade path to avoid long transaction time.
+        db.execSQL("DROP TRIGGER IF EXISTS pdu_update_thread_date_subject_on_update");
+        db.execSQL("DROP TRIGGER IF EXISTS pdu_update_thread_on_delete");
+        db.execSQL("DROP TRIGGER IF EXISTS pdu_update_thread_on_insert");
+        db.execSQL("DROP TRIGGER IF EXISTS sms_update_thread_on_insert");
+        db.execSQL("DROP TRIGGER IF EXISTS sms_update_thread_date_subject_on_update");
+
+        createPduUpdateThreadDateSubjectOnUpdateTrigger(db);
+        createPduUpdateThreadOnDeleteTrigger(db);
+        createPduUpdateThreadOnInsertTrigger(db);
+        createSmsUpdateThreadOnInsertTrigger(db);
+        createSmsUpdateThreadDateSubjectOnUpdateTrigger(db);
+    }
+
+    /**
+     * Applies triggers related to read_restriction column propagation to threads and
+     * canonical_addresses tables. These triggers were originally added in version 71, but were
+     * applied only on database creation and not on upgrade.
+     *
+     * <p> The trigger definitions are not changing in this upgrade.
+     */
+    private void upgradeDatabaseToVersion76(SQLiteDatabase db) {
+        db.execSQL(UPDATE_THREAD_READ_RESTRICTION_ON_INSERT_SMS_TRIGGER);
+        db.execSQL(UPDATE_THREAD_READ_RESTRICTION_ON_UPDATE_SMS_TRIGGER);
+        db.execSQL(UPDATE_THREAD_READ_RESTRICTION_ON_INSERT_PDU_TRIGGER);
+        db.execSQL(UPDATE_THREAD_READ_RESTRICTION_ON_UPDATE_PDU_TRIGGER);
+        db.execSQL(UPDATE_CANONICAL_ADDRESS_ON_THREAD_RESTRICTION_CHANGE_TRIGGER);
+    }
+
+    private void createPduThreadIdReadDateIndex(
+            SQLiteDatabase db, int oldVersion, int currentVersion, int upgradeVersion) {
+        try {
+            db.execSQL("CREATE INDEX IF NOT EXISTS pduThreadIdReadDateIndex ON pdu"
+                    + " (thread_id, read, date);");
+        } catch (Exception ex) {
+            Log.e(TAG, "[createPduThreadIdReadDateIndex] Exception creating index on pdu; " + ex);
+            logException(ex, oldVersion, currentVersion, upgradeVersion);
+        }
+    }
+
+    private void createPduUpdateThreadDateSubjectOnUpdateTrigger(SQLiteDatabase db) {
+        db.execSQL("CREATE TRIGGER pdu_update_thread_date_subject_on_update AFTER" +
+                   "  UPDATE OF " + Mms.DATE + ", " + Mms.SUBJECT + ", " + Mms.MESSAGE_BOX + ", " +
+                       Mms.READ_RESTRICTION +
+                   "  ON " + MmsProvider.TABLE_PDU + " " +
+                   PDU_UPDATE_THREAD_CONSTRAINTS +
+                   PDU_UPDATE_THREAD_DATE_SNIPPET_COUNT_ON_UPDATE);
+    }
+
+    private void createPduUpdateThreadOnDeleteTrigger(SQLiteDatabase db) {
+        db.execSQL("CREATE TRIGGER pdu_update_thread_on_delete " +
+                   "AFTER DELETE ON pdu " +
+                   "BEGIN " +
+                   "  UPDATE threads SET " +
+                   "     date = (strftime('%s','now') * 1000)" +
+                   "  WHERE threads._id = old." + Mms.THREAD_ID + "; " +
+                   UPDATE_THREAD_COUNT_ON_OLD +
+                   UPDATE_THREAD_SNIPPET_SNIPPET_CS_ON_DELETE +
+                   "END;");
+    }
+
+    private void createPduUpdateThreadOnInsertTrigger(SQLiteDatabase db) {
+        db.execSQL("CREATE TRIGGER pdu_update_thread_on_insert AFTER INSERT ON " +
+                   MmsProvider.TABLE_PDU + " " +
+                   PDU_UPDATE_THREAD_CONSTRAINTS +
+                   PDU_UPDATE_THREAD_DATE_SNIPPET_COUNT_ON_UPDATE);
+    }
+
+    private void createSmsUpdateThreadOnInsertTrigger(SQLiteDatabase db) {
+        db.execSQL("CREATE TRIGGER sms_update_thread_on_insert AFTER INSERT ON sms " +
+                   SMS_UPDATE_THREAD_DATE_SNIPPET_COUNT_ON_UPDATE);
+    }
+
+    private void createSmsUpdateThreadDateSubjectOnUpdateTrigger(SQLiteDatabase db) {
+        db.execSQL("CREATE TRIGGER sms_update_thread_date_subject_on_update AFTER" +
+                   "  UPDATE OF " + Sms.DATE + ", " + Sms.BODY + ", " + Sms.TYPE + ", " +
+                       Sms.READ_RESTRICTION +
+                   "  ON sms " +
+                   SMS_UPDATE_THREAD_DATE_SNIPPET_COUNT_ON_UPDATE);
     }
 
     @Override
